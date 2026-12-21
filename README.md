@@ -152,6 +152,7 @@ dotnet publish src/AstralParty.Toys/AstralParty.Toys.csproj -c Release -r win-x6
 - [回放格式与解析口径](docs/replay-format.md)
 - [角色皮肤方案](docs/character-skin-schemes.md)
 - [资源模组安装与恢复](docs/resource-mods.md)
+- [全量覆盖（catalog 换皮）](docs/catalog-overlay.md)
 - [加载器恢复与排障](docs/loader-recovery.md)
 - [安装器构建](installer/README.md)
 
