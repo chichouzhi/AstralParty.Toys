@@ -16,6 +16,7 @@ import {
 } from '@/ui/icons';
 import { SkinsAudioTab } from './SkinsAudioTab';
 import { SkinsBackgroundTab } from './SkinsBackgroundTab';
+import { CatalogOverlayTab } from './CatalogOverlayTab';
 import { SkinsCardsTab } from './SkinsCardsTab';
 import { SkinsCharactersTab } from './SkinsCharactersTab';
 import { SkinsContentPatcherTab } from './SkinsContentPatcherTab';
@@ -34,6 +35,7 @@ const OVERVIEW_TABS: ReadonlyArray<readonly [SkinsTabId, string, () => ReactNode
 
 const RESOURCE_TABS: ReadonlyArray<readonly [SkinsTabId, string, () => ReactNode]> = [
   ['contentPatcher', 'Content Patcher', () => <PlayingCardsIcon />],
+  ['catalogOverlay', '全量覆盖', () => <NavSkinsIcon />],
   ['homebg', '主页背景', () => <NavHomeIcon />],
   ['resource', 'Bundle 包', () => <FolderZipIcon />],
 ];
@@ -128,6 +130,8 @@ export function SkinsPage() {
             <SkinsOverviewTab onManageGames={onManageGames} />
           ) : tab === 'contentPatcher' ? (
             <SkinsContentPatcherTab onManageGames={onManageGames} />
+          ) : tab === 'catalogOverlay' ? (
+            <CatalogOverlayTab onManageGames={onManageGames} />
           ) : tab === 'cards' ? (
             <SkinsCardsTab onManageGames={onManageGames} />
           ) : tab === 'audio' ? (

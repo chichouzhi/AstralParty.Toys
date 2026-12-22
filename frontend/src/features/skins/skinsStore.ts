@@ -22,6 +22,7 @@ import type {
 export type SkinsTabId =
   | 'overview'
   | 'contentPatcher'
+  | 'catalogOverlay'
   | 'cards'
   | 'audio'
   | 'resource'

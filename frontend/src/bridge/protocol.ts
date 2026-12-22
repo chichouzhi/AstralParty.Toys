@@ -441,6 +441,8 @@ export type HostMessage =
   | { type: 'skinsCropSource'; payload: Record<string, unknown> }
   | { type: 'skinsCropSaved'; payload: Record<string, unknown> }
   | { type: 'characterSkins'; payload: Record<string, unknown> }
+  | { type: 'catalogOverlayStatus' | 'catalogOverlayCatalog' | 'catalogOverlayPlan' | 'catalogOverlayThumbs' | 'catalogOverlayApplied' | 'catalogOverlayRepaired' | 'catalogOverlayReverted'; requestId?: string; payload: Record<string, unknown> }
+  | { type: 'catalogOverlayError'; requestId?: string; message: string }
   | { type: 'characterExportTasks'; payload: Record<string, unknown> }
   | { type: 'characterTemplateState'; payload: Record<string, unknown> }
   | { type: 'characterCropOpen'; payload: Record<string, unknown> }
@@ -738,6 +740,10 @@ export type ClientMessage =
   | { type: 'skinsAnimationCancel' }
   | { type: 'skinsRemoveCardAnimation'; [key: string]: unknown }
   | { type: 'characterSkinsGet'; [key: string]: unknown }
+  | { type: 'catalogOverlayStatus' | 'catalogOverlayCatalog' | 'catalogOverlayRepair'; requestId?: string }
+  | { type: 'catalogOverlayRevert'; requestId?: string; acceptCurrent?: boolean }
+  | { type: 'catalogOverlayPlan' | 'catalogOverlayApply'; rows: unknown[]; requestId?: string; token?: string }
+  | { type: 'catalogOverlayThumbs'; addresses: string[]; requestId?: string }
   | { type: 'characterSkinsActive'; [key: string]: unknown }
   | { type: 'characterSkinsCreate'; [key: string]: unknown }
   | { type: 'characterSkinsDelete'; [key: string]: unknown }
