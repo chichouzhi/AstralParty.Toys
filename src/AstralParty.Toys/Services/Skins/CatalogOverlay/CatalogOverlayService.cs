@@ -21,6 +21,8 @@ internal sealed class CatalogOverlayOperation
     public int Source { get; set; }
     public int[] Keep { get; set; } = [3];
     public bool Group { get; set; }
+    public int? TargetSkinId { get; set; }
+    public int? SourceSkinId { get; set; }
 }
 
 internal sealed record CatalogOverlayTexturePlan(int Row, int Field, string Address, string Source);
@@ -190,12 +192,19 @@ internal sealed class CatalogOverlayService
     };
 
     private readonly Dictionary<string, (DateTime At, CatalogOverlayBundleIndex Index)> _indexCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
+    private (string Path, long Length, DateTime LastWriteUtc, OverlayCatalog Catalog)? _catalogCache;
 
     // ---------------- 状态 / 清单 ----------------
     public static string OverlayDirectory(string gameDirectory) =>
         Path.Combine(gameDirectory, "AstralParty_ModLoader", OverlayDirName);
 
     public CatalogOverlayStatus GetStatus(string? gameDirectory)
+    {
+        lock (_gate) return GetStatusLocked(gameDirectory);
+    }
+
+    private CatalogOverlayStatus GetStatusLocked(string? gameDirectory)
     {
         var status = new CatalogOverlayStatus { Catalog = gameDirectory ?? "" };
         if (string.IsNullOrWhiteSpace(gameDirectory))
@@ -279,10 +288,10 @@ internal sealed class CatalogOverlayService
         {
             var manifest = LoadManifest(layout.GameDirectory);
             if (manifest is not null && File.Exists(manifest.Catalog.Backup)
-                && Path.GetFullPath(manifest.Catalog.Path).Equals(Path.GetFullPath(layout.CatalogJsonPath), StringComparison.OrdinalIgnoreCase))
+                && SameFullPath(manifest.Catalog.Path, layout.CatalogJsonPath))
                 catalogPath = manifest.Catalog.Backup;
         }
-        var catalog = OverlayCatalog.Load(catalogPath);
+        var catalog = LoadCatalogCached(catalogPath);
         int assetEntry = FirstTableAssetEntry(catalog);
         int bundleEntry = catalog.BundleEntryOf(assetEntry);
         var index = GetIndex(layout);
@@ -291,6 +300,35 @@ internal sealed class CatalogOverlayService
             ?? throw new InvalidOperationException("GameData_CN 包里没有 Skin 表。");
         var table = OverlaySkinTable.Parse(skinBytes);
         return new CatalogOverlaySources(layout, catalog, catalogPath, gameDataPath, skinBytes, table, status.State);
+    }
+
+    private OverlayCatalog LoadCatalogCached(string catalogPath)
+    {
+        var info = new FileInfo(catalogPath);
+        if (!info.Exists) throw new InvalidOperationException("目录文件缺失或超过 32 MB。");
+        long length = info.Length;
+        DateTime stamp = info.LastWriteTimeUtc;
+        var cached = _catalogCache;
+        if (cached is not null
+            && string.Equals(cached.Value.Path, catalogPath, StringComparison.OrdinalIgnoreCase)
+            && cached.Value.Length == length && cached.Value.LastWriteUtc == stamp)
+            return cached.Value.Catalog;
+        var catalog = OverlayCatalog.Load(catalogPath);
+        _catalogCache = (catalogPath, length, stamp, catalog);
+        return catalog;
+    }
+
+    private static bool SameFullPath(string left, string right)
+    {
+        if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static int FirstTableAssetEntry(OverlayCatalog catalog)
@@ -345,39 +383,48 @@ internal sealed class CatalogOverlayService
     // ---------------- 角色 / 皮肤目录 ----------------
     public CatalogOverlayCatalogResult GetCatalog(string gameDirectory)
     {
-        var sources = ResolveSources(gameDirectory);
-        var heroes = new List<CatalogOverlayHeroPlan>();
-        foreach (var row in sources.Table.HeroRows())
+        lock (_gate)
         {
-            int heroId;
-            try { heroId = OverlaySkinTable.HeroId(row); }
-            catch (Exception) { continue; }
-            List<OverlaySkinEntry> skins;
-            try { skins = sources.Table.Skins(row); }
-            catch (Exception) { continue; }
-            if (skins.Count == 0) continue;
-            var items = new List<CatalogOverlaySkinPlan>();
-            foreach (var entry in skins)
+            var sources = ResolveSources(gameDirectory);
+            var heroes = new List<CatalogOverlayHeroPlan>();
+            foreach (var row in sources.Table.HeroRows())
             {
-                var names = entry.AssetNames();
-                int? skinId = NumericValue(entry.Message, 12) ?? NumericValue(entry.Message, 3);
-                string controller = names.GetValueOrDefault(13, "");
-                string card = names.GetValueOrDefault(7, "");
-                string profile = names.GetValueOrDefault(14, "");
-                string card2 = names.GetValueOrDefault(17, "");
-                string role = names.GetValueOrDefault(23, "");
-                string walk = controller.Length > 0 ? controller + "_Walk_PC" : "";
-                var missing = new List<string>();
-                if (card.Length == 0 || !sources.Catalog.Exists(card)) missing.Add("card");
-                if (profile.Length == 0 || !sources.Catalog.Exists(profile)) missing.Add("profile");
-                if (card2.Length == 0 || !sources.Catalog.Exists(card2)) missing.Add("card2");
-                if (role.Length == 0 || !sources.Catalog.Exists(role)) missing.Add("rolephoto");
-                if (walk.Length == 0 || !sources.Catalog.Exists(walk)) missing.Add("walk");
-                items.Add(new CatalogOverlaySkinPlan(entry.Index, controller, skinId, card, profile, card2, role, walk, missing));
+                int heroId;
+                try { heroId = OverlaySkinTable.HeroId(row); }
+                catch (Exception) { continue; }
+                List<OverlaySkinEntry> skins;
+                try { skins = sources.Table.Skins(row); }
+                catch (Exception) { continue; }
+                if (skins.Count == 0) continue;
+                var items = new List<CatalogOverlaySkinPlan>();
+                foreach (var entry in skins)
+                {
+                    var names = entry.AssetNames();
+                    int? skinId = SkinIdentity(entry);
+                    string controller = names.GetValueOrDefault(13, "");
+                    string card = names.GetValueOrDefault(7, "");
+                    string profile = names.GetValueOrDefault(14, "");
+                    string card2 = names.GetValueOrDefault(17, "");
+                    string role = names.GetValueOrDefault(23, "");
+                    string walk = controller.Length > 0 ? controller + "_Walk_PC" : "";
+                    var missing = new List<string>();
+                    if (card.Length == 0 || !sources.Catalog.Exists(card)) missing.Add("card");
+                    if (profile.Length == 0 || !sources.Catalog.Exists(profile)) missing.Add("profile");
+                    if (card2.Length == 0 || !sources.Catalog.Exists(card2)) missing.Add("card2");
+                    if (role.Length == 0 || !sources.Catalog.Exists(role)) missing.Add("rolephoto");
+                    if (walk.Length == 0 || !sources.Catalog.Exists(walk)) missing.Add("walk");
+                    items.Add(new CatalogOverlaySkinPlan(entry.Index, controller, skinId, card, profile, card2, role, walk, missing));
+                }
+                heroes.Add(new CatalogOverlayHeroPlan(heroId, items.Count, items));
             }
-            heroes.Add(new CatalogOverlayHeroPlan(heroId, items.Count, items));
+            return new CatalogOverlayCatalogResult(heroes, heroes.Count, sources.State);
         }
-        return new CatalogOverlayCatalogResult(heroes, heroes.Count, sources.State);
+    }
+
+    private static int? SkinIdentity(OverlaySkinEntry entry)
+    {
+        try { return NumericValue(entry.Message, 12) ?? NumericValue(entry.Message, 3); }
+        catch (Exception) { return null; }
     }
 
     private static int? NumericValue(OverlayProtoMessage message, int number)
@@ -393,8 +440,11 @@ internal sealed class CatalogOverlayService
     // ---------------- 计划 ----------------
     public CatalogOverlayPlan GetPlan(string gameDirectory, List<CatalogOverlayRow> rows)
     {
-        var sources = ResolveSources(gameDirectory);
-        return BuildPlan(sources, rows);
+        lock (_gate)
+        {
+            var sources = ResolveSources(gameDirectory);
+            return BuildPlan(sources, rows);
+        }
     }
 
     internal CatalogOverlayPlan BuildPlan(CatalogOverlaySources sources, List<CatalogOverlayRow> rows)
@@ -446,10 +496,18 @@ internal sealed class CatalogOverlayService
             }
             operations.Add(new CatalogOverlayOperation
             {
-                HeroId = row.HeroId, Target = row.Target, Source = row.Source, Keep = [3], Group = false
+                HeroId = row.HeroId, Target = row.Target, Source = row.Source, Keep = [3], Group = false,
+                TargetSkinId = SkinIdentity(skins[row.Target]),
+                SourceSkinId = SkinIdentity(skins[row.Source])
             });
             bool wantsExtras = wantedTextureFields.Length > 0 || row.Walk;
             if (!wantsExtras) continue;
+            if (row.Source == 0)
+            {
+                warnings.Add(new CatalogOverlayIssue(index, "source_base",
+                    "来源就是基础皮肤，贴图/走路无需替换，已跳过。"));
+                continue;
+            }
             if (extrasOwner.TryGetValue(row.HeroId, out int owner))
             {
                 errors.Add(new CatalogOverlayIssue(index, "extras_claimed",
@@ -461,12 +519,6 @@ internal sealed class CatalogOverlayService
             var sourceSkin = skins[row.Source];
             var baseNames = baseSkin.AssetNames();
             var sourceNames = sourceSkin.AssetNames();
-            if (row.Source == 0)
-            {
-                warnings.Add(new CatalogOverlayIssue(index, "source_base",
-                    "来源就是基础皮肤，贴图/走路无需替换，已跳过。"));
-                continue;
-            }
             if (row.Target != 0)
             {
                 warnings.Add(new CatalogOverlayIssue(index, "target_not_base",
@@ -561,30 +613,45 @@ internal sealed class CatalogOverlayService
     // ---------------- 缩略图 ----------------
     public object GetThumbnails(string gameDirectory, string[] addresses)
     {
-        var clean = addresses.Select(item => (item ?? "").Trim()).Where(item => item.Length > 0)
-            .Distinct().ToList();
-        if (clean.Count == 0) throw new InvalidOperationException("没有要预览的地址。");
-        if (clean.Count > MaxThumbnails) throw new InvalidOperationException($"一次最多预览 {MaxThumbnails} 张。");
-        var sources = ResolveSources(gameDirectory);
-        var index = GetIndex(sources.Layout);
-        var items = new List<object>();
-        foreach (var address in clean)
+        lock (_gate)
         {
+            var clean = addresses.Select(item => (item ?? "").Trim()).Where(item => item.Length > 0)
+                .Distinct().ToList();
+            if (clean.Count == 0) throw new InvalidOperationException("没有要预览的地址。");
+            if (clean.Count > MaxThumbnails) throw new InvalidOperationException($"一次最多预览 {MaxThumbnails} 张。");
+            var sources = ResolveSources(gameDirectory);
+            var index = GetIndex(sources.Layout);
+            var items = new List<object>();
+            // 同一批地址常落在同一个大包里：按包路径复用已加载的 bundle，避免每个地址重复 Load。
+            var loaded = new Dictionary<string, CharacterUnityResources>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                var (path, width, height) = BuildThumbnail(sources, index, address);
-                items.Add(new { address, data = Convert.ToBase64String(File.ReadAllBytes(path)), size = new[] { width, height } });
+                foreach (var address in clean)
+                {
+                    try
+                    {
+                        var (path, width, height) = BuildThumbnail(sources, index, address, loaded);
+                        items.Add(new { address, data = Convert.ToBase64String(File.ReadAllBytes(path)), size = new[] { width, height } });
+                    }
+                    catch (Exception ex)
+                    {
+                        items.Add(new { address, data = "", size = new[] { 0, 0 }, error = ex.Message });
+                    }
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                items.Add(new { address, data = "", size = new[] { 0, 0 }, error = ex.Message });
+                foreach (var resources in loaded.Values)
+                {
+                    try { resources.Dispose(); } catch (Exception) { }
+                }
             }
+            return new { items };
         }
-        return new { items };
     }
 
     private (string Path, int Width, int Height) BuildThumbnail(CatalogOverlaySources sources,
-        CatalogOverlayBundleIndex index, string address)
+        CatalogOverlayBundleIndex index, string address, Dictionary<string, CharacterUnityResources> loaded)
     {
         int assetEntry = sources.Catalog.AssetEntry(address);
         int bundleEntry = sources.Catalog.BundleEntryOf(assetEntry);
@@ -600,8 +667,20 @@ internal sealed class CatalogOverlayService
             var dims = DimensionsFromName(Path.GetFileName(existing));
             if (dims.HasValue) return (existing, dims.Value.Width, dims.Value.Height);
         }
-        using var resources = new CharacterUnityResources();
-        resources.Load([bundlePath]);
+        if (!loaded.TryGetValue(bundlePath, out var resources))
+        {
+            resources = new CharacterUnityResources();
+            try
+            {
+                resources.Load([bundlePath]);
+            }
+            catch (Exception)
+            {
+                try { resources.Dispose(); } catch (Exception) { }
+                throw;
+            }
+            loaded[bundlePath] = resources;
+        }
         var target = resources.Objects.FirstOrDefault(obj => obj.Info.TypeId == 28
             && obj.Value["m_Name"].AsString == address)
             ?? throw new InvalidOperationException($"包里没有贴图 {address}。");
@@ -673,27 +752,30 @@ internal sealed class CatalogOverlayService
     // ---------------- 安装 / 重放 / 还原 ----------------
     public CatalogOverlayApplied Apply(string gameDirectory, List<CatalogOverlayRow> rows, string token)
     {
-        var layout = AstralGameLayout.TryResolve(gameDirectory)
-            ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
-        var status = GetStatus(gameDirectory);
-        if (status.State == "installed")
-            throw new InvalidOperationException("已经安装过 overlay；请先还原再重新安装。");
-        if (status.State == "needs_reapply")
-            throw new InvalidOperationException("catalog 已被热更改动（需要重放）；请先「热更后重放」或「还原」，否则会丢掉可还原的基线。");
-        if (SpeedhackManager.IsGameRunning())
-            throw new InvalidOperationException("请先退出游戏，再安装 catalog 覆盖。");
-        var sources = ResolveSources(gameDirectory);
-        var plan = BuildPlan(sources, rows);
-        if (plan.Errors.Count > 0) throw new InvalidOperationException(plan.Errors[0].Message);
-        if (string.IsNullOrEmpty(token) || !string.Equals(token, plan.Token, StringComparison.Ordinal))
-            throw new InvalidOperationException("资源或选择已经变化，请重新预览后再安装。");
-        if (plan.Operations.Count == 0 && plan.Textures.Count == 0 && plan.Assets.Count == 0)
-            throw new InvalidOperationException("计划里没有任何要改的内容。");
-        var applied = Install(layout, sources, plan.Operations,
-            plan.Textures.Select(item => new CatalogOverlayLink(item.Address, item.Source)).ToList(),
-            plan.Assets.Select(item => new CatalogOverlayLink(item.Address, item.Source)).ToList());
-        applied.Plan = plan;
-        return applied;
+        lock (_gate)
+        {
+            var layout = AstralGameLayout.TryResolve(gameDirectory)
+                ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
+            var status = GetStatus(gameDirectory);
+            if (status.State == "installed")
+                throw new InvalidOperationException("已经安装过 overlay；请先还原再重新安装。");
+            if (status.State == "needs_reapply")
+                throw new InvalidOperationException("catalog 已被热更改动（需要重放）；请先「热更后重放」或「还原」，否则会丢掉可还原的基线。");
+            if (SpeedhackManager.IsGameRunning())
+                throw new InvalidOperationException("请先退出游戏，再安装 catalog 覆盖。");
+            var sources = ResolveSources(gameDirectory);
+            var plan = BuildPlan(sources, rows);
+            if (plan.Errors.Count > 0) throw new InvalidOperationException(plan.Errors[0].Message);
+            if (string.IsNullOrEmpty(token) || !string.Equals(token, plan.Token, StringComparison.Ordinal))
+                throw new InvalidOperationException("资源或选择已经变化，请重新预览后再安装。");
+            if (plan.Operations.Count == 0 && plan.Textures.Count == 0 && plan.Assets.Count == 0)
+                throw new InvalidOperationException("计划里没有任何要改的内容。");
+            var applied = Install(layout, sources, plan.Operations,
+                plan.Textures.Select(item => new CatalogOverlayLink(item.Address, item.Source)).ToList(),
+                plan.Assets.Select(item => new CatalogOverlayLink(item.Address, item.Source)).ToList());
+            applied.Plan = plan;
+            return applied;
+        }
     }
 
     private CatalogOverlayApplied Install(AstralGameLayout layout, CatalogOverlaySources sources,
@@ -753,7 +835,6 @@ internal sealed class CatalogOverlayService
             throw new InvalidOperationException("重定向后的 catalog 结构与原目录不一致。");
         string tempCatalog = catalogPath + ".overlay-tmp";
         File.WriteAllBytes(tempCatalog, appliedBytes);
-        File.Move(tempCatalog, catalogPath, overwrite: true);
         string appliedSha = Sha256Bytes(appliedBytes);
 
         var manifest = new CatalogOverlayManifest
@@ -770,7 +851,19 @@ internal sealed class CatalogOverlayService
             Textures = textures,
             Assets = assets
         };
+        // 先写清单再替换 catalog：替换前若失败/崩溃，catalog 仍是官方基线、状态显示为已还原，
+        // 不会出现“catalog 已打补丁却没有清单/清单过期”而把补丁后的 catalog 当成官方基线备份的情况。
         SaveManifest(layout.GameDirectory, manifest);
+        _catalogCache = null;
+        try
+        {
+            File.Move(tempCatalog, catalogPath, overwrite: true);
+        }
+        catch (Exception)
+        {
+            try { File.Delete(tempCatalog); } catch (Exception) { }
+            throw;
+        }
         return new CatalogOverlayApplied
         {
             Installed = true,
@@ -782,53 +875,110 @@ internal sealed class CatalogOverlayService
 
     public CatalogOverlayRepairResult Repair(string gameDirectory)
     {
-        var layout = AstralGameLayout.TryResolve(gameDirectory)
-            ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
-        var manifest = LoadManifest(layout.GameDirectory)
-            ?? throw new InvalidOperationException("没有安装记录，先做一次身份互换。");
-        var status = GetStatus(gameDirectory);
-        if (status.State == "reverted")
-            return new CatalogOverlayRepairResult { Repaired = false, Reason = "当前已是官方 catalog（已还原），无需重放。" };
-        if (status.State != "needs_reapply")
-            return new CatalogOverlayRepairResult { Repaired = false, Reason = "catalog 与本地包都没变，无需重放。" };
-        if (SpeedhackManager.IsGameRunning())
-            throw new InvalidOperationException("请先退出游戏，再重放 catalog 覆盖。");
-        string catalogPath = layout.CatalogJsonPath;
-        if (File.Exists(catalogPath) && Sha256File(catalogPath) == manifest.Catalog.AppliedSha256)
+        lock (_gate)
         {
-            var backup = File.ReadAllBytes(manifest.Catalog.Backup);
+            var layout = AstralGameLayout.TryResolve(gameDirectory)
+                ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
+            var manifest = LoadManifest(layout.GameDirectory)
+                ?? throw new InvalidOperationException("没有安装记录，先做一次身份互换。");
+            var status = GetStatus(gameDirectory);
+            if (status.State == "reverted")
+                return new CatalogOverlayRepairResult { Repaired = false, Reason = "当前已是官方 catalog（已还原），无需重放。" };
+            if (status.State != "needs_reapply")
+                return new CatalogOverlayRepairResult { Repaired = false, Reason = "catalog 与本地包都没变，无需重放。" };
+            if (SpeedhackManager.IsGameRunning())
+                throw new InvalidOperationException("请先退出游戏，再重放 catalog 覆盖。");
+            string catalogPath = layout.CatalogJsonPath;
+            if (File.Exists(catalogPath) && Sha256File(catalogPath) == manifest.Catalog.AppliedSha256)
+            {
+                var backup = File.ReadAllBytes(manifest.Catalog.Backup);
+                if (Sha256Bytes(backup) != manifest.Catalog.BaselineSha256)
+                    throw new InvalidOperationException("安装前备份缺失或被修改，无法安全还原。");
+                string temp = catalogPath + ".overlay-revert-tmp";
+                File.WriteAllBytes(temp, backup);
+                _catalogCache = null;
+                File.Move(temp, catalogPath, overwrite: true);
+            }
+            var sources = ResolveSources(gameDirectory);
+            ValidateReplayOps(sources, manifest.Ops);
+            var applied = Install(layout, sources, manifest.Ops, manifest.Textures, manifest.Assets);
+            return new CatalogOverlayRepairResult { Repaired = true, Result = applied };
+        }
+    }
+
+    /// <summary>
+    /// 热更后重放前核对：清单里记录的来源/目标皮肤身份必须和当前 Skin 表同下标处的皮肤一致，
+    /// 防止版本更新增删/重排皮肤后把旧下标套到另一条皮肤上。旧清单没有记录皮肤身份时跳过该项。
+    /// </summary>
+    internal static void ValidateReplayOps(CatalogOverlaySources sources, List<CatalogOverlayOperation> ops)
+    {
+        foreach (var op in ops)
+        {
+            if (op.TargetSkinId is null && op.SourceSkinId is null) continue;
+            OverlayProtoField heroRow;
+            try { (heroRow, _) = sources.Table.FindHero(op.HeroId); }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    $"热更后的皮肤表里找不到角色 {op.HeroId}，无法安全重放；请点「还原」放弃当前覆盖后重新配置。", ex);
+            }
+            var skins = sources.Table.Skins(heroRow);
+            if (op.Target < 0 || op.Target >= skins.Count || op.Source < 0 || op.Source >= skins.Count)
+                throw new InvalidOperationException(
+                    $"热更后的皮肤表里角色 {op.HeroId} 的皮肤数量已变化，无法安全重放；请点「还原」放弃当前覆盖后重新配置。");
+            bool targetSame = op.TargetSkinId is null || SkinIdentity(skins[op.Target]) == op.TargetSkinId;
+            bool sourceSame = op.SourceSkinId is null || SkinIdentity(skins[op.Source]) == op.SourceSkinId;
+            if (!targetSame || !sourceSame)
+                throw new InvalidOperationException(
+                    $"热更后的皮肤表里角色 {op.HeroId} 的皮肤对应关系已变化，无法安全重放；请点「还原」放弃当前覆盖后重新配置。");
+        }
+    }
+
+    public object Revert(string gameDirectory, bool acceptCurrent = false)
+    {
+        lock (_gate)
+        {
+            var layout = AstralGameLayout.TryResolve(gameDirectory)
+                ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
+            var manifest = LoadManifest(layout.GameDirectory)
+                ?? throw new InvalidOperationException("没有安装记录，无法还原。");
+            if (SpeedhackManager.IsGameRunning())
+                throw new InvalidOperationException("请先退出游戏，再还原 catalog 覆盖。");
+            string catalogPath = layout.CatalogJsonPath;
+            if (!layout.CatalogJsonExists)
+                throw new InvalidOperationException("尚未找到资源目录，请先启动一次游戏，让客户端下载资源。");
+            string currentSha = Sha256File(catalogPath);
+            bool samePath = SameFullPath(manifest.Catalog.Path, catalogPath);
+            if (samePath && currentSha == manifest.Catalog.BaselineSha256)
+                return new { reverted = true, catalog = catalogPath, already = true };
+            if (!samePath || currentSha != manifest.Catalog.AppliedSha256)
+            {
+                if (samePath && !acceptCurrent)
+                    throw new InvalidOperationException(
+                        "catalog 在安装后已被游戏热更改动，旧备份不能安全写回；请先「热更后重放」再还原，或确认放弃当前覆盖（以现有 catalog 作为官方版本，不再写回旧备份）。");
+                // 覆盖从未写入当前 catalog（资源版本换了新文件），或用户确认放弃热更后的覆盖：
+                // 只把清单收敛为“已还原”，不改动当前 catalog 的任何字节。
+                manifest.Catalog.Path = catalogPath;
+                manifest.Catalog.BaselineSha256 = currentSha;
+                manifest.Catalog.Backup = "";
+                SaveManifest(layout.GameDirectory, manifest);
+                _catalogCache = null;
+                return new { reverted = true, catalog = catalogPath, detached = true };
+            }
+            string backupPath = manifest.Catalog.Backup;
+            if (string.IsNullOrEmpty(backupPath) || !File.Exists(backupPath))
+                throw new InvalidOperationException("安装前备份缺失或被修改，无法安全还原。");
+            byte[] backup = File.ReadAllBytes(backupPath);
             if (Sha256Bytes(backup) != manifest.Catalog.BaselineSha256)
                 throw new InvalidOperationException("安装前备份缺失或被修改，无法安全还原。");
             string temp = catalogPath + ".overlay-revert-tmp";
             File.WriteAllBytes(temp, backup);
+            _catalogCache = null;
             File.Move(temp, catalogPath, overwrite: true);
+            if (Sha256File(catalogPath) != manifest.Catalog.BaselineSha256)
+                throw new InvalidOperationException("还原后的 catalog 校验失败。");
+            return new { reverted = true, catalog = catalogPath };
         }
-        var sources = ResolveSources(gameDirectory);
-        var applied = Install(layout, sources, manifest.Ops, manifest.Textures, manifest.Assets);
-        return new CatalogOverlayRepairResult { Repaired = true, Result = applied };
-    }
-
-    public object Revert(string gameDirectory)
-    {
-        var layout = AstralGameLayout.TryResolve(gameDirectory)
-            ?? throw new InvalidOperationException("未能识别游戏目录，请先在「模组管理」里选择游戏目录。");
-        var manifest = LoadManifest(layout.GameDirectory)
-            ?? throw new InvalidOperationException("没有安装记录，无法还原。");
-        if (SpeedhackManager.IsGameRunning())
-            throw new InvalidOperationException("请先退出游戏，再还原 catalog 覆盖。");
-        string backupPath = manifest.Catalog.Backup;
-        if (!File.Exists(backupPath))
-            throw new InvalidOperationException("安装前备份缺失或被修改，无法安全还原。");
-        byte[] backup = File.ReadAllBytes(backupPath);
-        if (Sha256Bytes(backup) != manifest.Catalog.BaselineSha256)
-            throw new InvalidOperationException("安装前备份缺失或被修改，无法安全还原。");
-        string catalogPath = layout.CatalogJsonPath;
-        string temp = catalogPath + ".overlay-revert-tmp";
-        File.WriteAllBytes(temp, backup);
-        File.Move(temp, catalogPath, overwrite: true);
-        if (Sha256File(catalogPath) != manifest.Catalog.BaselineSha256)
-            throw new InvalidOperationException("还原后的 catalog 校验失败。");
-        return new { reverted = true, catalog = catalogPath };
     }
 
     // ---------------- bundle 读写 ----------------

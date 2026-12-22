@@ -35,7 +35,9 @@ internal sealed class OverlayCatalog
     private readonly byte[] _rawKeys;
     private readonly byte[] _rawBuckets;
     private readonly List<(int Offset, byte Kind, string? Text, int IntValue)> _keys = [];
+    private readonly Dictionary<string, int> _keyIndex = new(StringComparer.Ordinal);
     private readonly Dictionary<int, int[]> _buckets = [];
+    private Dictionary<string, int>? _internalIdLookup;
     private byte[] _extra;
 
     public List<string> InternalIds { get; }
@@ -117,6 +119,8 @@ internal sealed class OverlayCatalog
                     : Encoding.Unicode.GetString(rawKeys, cursor, size);
                 cursor += size;
                 _keys.Add((offset, kind, text, 0));
+                // 与原先线性查找一致：重复文本取第一次出现的下标。
+                _keyIndex.TryAdd(text, i);
             }
             else
             {
@@ -167,8 +171,7 @@ internal sealed class OverlayCatalog
     // ---- 查询 ----
     public int KeyIndex(string value)
     {
-        for (int i = 0; i < _keys.Count; i++)
-            if (string.Equals(_keys[i].Text, value, StringComparison.Ordinal)) return i;
+        if (_keyIndex.TryGetValue(value, out int index)) return index;
         throw new InvalidOperationException($"目录里没有键 {value}。");
     }
 
@@ -287,9 +290,26 @@ internal sealed class OverlayCatalog
         int extraOffset = _extra.Length;
         _extra = Concat(_extra, encoded);
         InternalIds.Add(path);
-        Entries[entryIndex][0] = InternalIds.Count - 1;
+        int added = InternalIds.Count - 1;
+        _internalIdLookup?.TryAdd(path, added);
+        Entries[entryIndex][0] = added;
         Entries[entryIndex][4] = extraOffset;
         return new OverlayBundleRedirect(true, before, path);
+    }
+
+    private int IndexOfInternalId(string value)
+    {
+        if (_internalIdLookup is null)
+        {
+            var lookup = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < InternalIds.Count; i++) lookup.TryAdd(InternalIds[i], i);
+            _internalIdLookup = lookup;
+        }
+        if (_internalIdLookup.TryGetValue(value, out int existing)) return existing;
+        InternalIds.Add(value);
+        int added = InternalIds.Count - 1;
+        _internalIdLookup[value] = added;
+        return added;
     }
 
     public (string Inner, string SourceInner) RedirectAsset(int target, int source)
@@ -299,12 +319,7 @@ internal sealed class OverlayCatalog
         if (Entries[target][1] != AssetProvider || Entries[source][1] != AssetProvider)
             throw new InvalidOperationException("资产级重定向只支持资产条目。");
         string inner = InternalIds[Entries[source][0]];
-        int index = InternalIds.IndexOf(inner);
-        if (index < 0)
-        {
-            InternalIds.Add(inner);
-            index = InternalIds.Count - 1;
-        }
+        int index = IndexOfInternalId(inner);
         Entries[target][0] = index;
         Entries[target][2] = Entries[source][2];
         Entries[target][3] = Entries[source][3];

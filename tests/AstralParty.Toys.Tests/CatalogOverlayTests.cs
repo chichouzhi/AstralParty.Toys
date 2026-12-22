@@ -197,6 +197,61 @@ public sealed class CatalogOverlayTests
     }
 
     [Fact]
+    public void PlanSourceBaseDoesNotClaimExtrasForNextRow()
+    {
+        var context = new PlanContext();
+        try
+        {
+            var plan = context.Service.BuildPlan(context.Sources,
+            [
+                new CatalogOverlayRow(101, 1, 0, [7, 14], false),
+                new CatalogOverlayRow(101, 0, 2, [7, 14], false)
+            ]);
+            Assert.Empty(plan.Errors);
+            Assert.Contains(plan.Warnings, item => item.Code == "source_base");
+            Assert.Equal(2, plan.Summary.Textures);
+        }
+        finally { context.Dispose(); }
+    }
+
+    [Fact]
+    public void PlanRecordsSkinIdentityAndReplayValidationRejectsChangedSkins()
+    {
+        var context = new PlanContext();
+        try
+        {
+            var plan = context.Service.BuildPlan(context.Sources,
+                [new CatalogOverlayRow(101, 0, 2, [7, 14, 17, 23], true)]);
+            var op = Assert.Single(plan.Operations);
+            Assert.Equal(100101001, op.TargetSkinId);
+            Assert.Equal(100101003, op.SourceSkinId);
+
+            CatalogOverlayService.ValidateReplayOps(context.Sources, [op]);
+
+            // 同一下标指向的皮肤换了（如热更后重排）→ 拒绝重放
+            var moved = new CatalogOverlayOperation
+            {
+                HeroId = 101, Target = 1, Source = 2,
+                TargetSkinId = op.TargetSkinId, SourceSkinId = op.SourceSkinId
+            };
+            Assert.Throws<InvalidOperationException>(() =>
+                CatalogOverlayService.ValidateReplayOps(context.Sources, [moved]));
+
+            var unknownHero = new CatalogOverlayOperation
+            {
+                HeroId = 999, Target = 0, Source = 1, TargetSkinId = 100101001, SourceSkinId = 100101002
+            };
+            Assert.Throws<InvalidOperationException>(() =>
+                CatalogOverlayService.ValidateReplayOps(context.Sources, [unknownHero]));
+
+            // 旧清单没有皮肤身份字段时保持兼容
+            var legacy = new CatalogOverlayOperation { HeroId = 101, Target = 0, Source = 2 };
+            CatalogOverlayService.ValidateReplayOps(context.Sources, [legacy]);
+        }
+        finally { context.Dispose(); }
+    }
+
+    [Fact]
     public void PlanTokenStableAndSensitive()
     {
         var context = new PlanContext();

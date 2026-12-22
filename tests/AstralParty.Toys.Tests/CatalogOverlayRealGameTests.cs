@@ -131,6 +131,27 @@ public sealed class CatalogOverlayRealGameTests
             service.Revert(fakeRoot);
             Assert.Equal("reverted", service.GetStatus(fakeRoot).State);
             Assert.Equal(originalCatalog, File.ReadAllBytes(fakeCatalogPath));
+
+            // 热更后重放：catalog 被外部改动（末尾追加空白，语义不变）→ needs_reapply → 重放 → 还原到热更后的内容
+            byte[] hotUpdated = [.. File.ReadAllBytes(fakeCatalogPath), (byte)' '];
+            File.WriteAllBytes(fakeCatalogPath, hotUpdated);
+            Assert.Equal("needs_reapply", service.GetStatus(fakeRoot).State);
+            var replayed = service.Repair(fakeRoot);
+            Assert.True(replayed.Repaired);
+            Assert.Equal("installed", service.GetStatus(fakeRoot).State);
+            service.Revert(fakeRoot);
+            Assert.Equal("reverted", service.GetStatus(fakeRoot).State);
+            Assert.Equal(hotUpdated, File.ReadAllBytes(fakeCatalogPath));
+
+            // 热更后又被改动：不带确认的还原必须被拒绝且不动当前 catalog；确认放弃后才收敛为已还原
+            byte[] hotAgain = [.. hotUpdated, (byte)'\n'];
+            File.WriteAllBytes(fakeCatalogPath, hotAgain);
+            Assert.Equal("needs_reapply", service.GetStatus(fakeRoot).State);
+            Assert.Throws<InvalidOperationException>(() => service.Revert(fakeRoot));
+            Assert.Equal(hotAgain, File.ReadAllBytes(fakeCatalogPath));
+            service.Revert(fakeRoot, acceptCurrent: true);
+            Assert.Equal("reverted", service.GetStatus(fakeRoot).State);
+            Assert.Equal(hotAgain, File.ReadAllBytes(fakeCatalogPath));
         }
         finally
         {

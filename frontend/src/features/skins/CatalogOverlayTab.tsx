@@ -207,11 +207,10 @@ export function CatalogOverlayTab({ onManageGames }: { onManageGames: () => void
   const schedulePlan = useCallback(
     (nextRows: OverlayRowState[]) => {
       window.clearTimeout(planTimerRef.current);
-      if (nextRows.length === 0) {
-        setPlan(null);
-        planRequestRef.current = '';
-        return;
-      }
+      // 行已经变了：旧计划立即作废，防抖和后端计算期间不拿旧计划渲染/解锁安装。
+      planRequestRef.current = '';
+      setPlan(null);
+      if (nextRows.length === 0) return;
       planTimerRef.current = window.setTimeout(() => {
         const id = nextRequestId();
         planRequestRef.current = id;
@@ -246,7 +245,8 @@ export function CatalogOverlayTab({ onManageGames }: { onManageGames: () => void
   const addRow = () => {
     const available = heroesForAdding.length > 0 ? heroesForAdding : catalog?.heroes ?? [];
     if (available.length === 0) return;
-    const hero = available[0];
+    const used = new Set(rowsRef.current.map((row) => row.heroId));
+    const hero = available.find((item) => !used.has(item.heroId)) ?? available[0];
     if (!hero) return;
     const next: OverlayRowState[] = [
       ...rowsRef.current,
@@ -350,11 +350,12 @@ export function CatalogOverlayTab({ onManageGames }: { onManageGames: () => void
 
   const revert = () => {
     if (busy) return;
-    if (!window.confirm(t('catalogOverlay.confirmRevert'))) return;
+    const hotUpdated = status?.state === 'needs_reapply';
+    if (!window.confirm(t(hotUpdated ? 'catalogOverlay.confirmRevertHotUpdated' : 'catalogOverlay.confirmRevert'))) return;
     setBusy(true);
     setError('');
     setNotice('');
-    post({ type: 'catalogOverlayRevert', requestId: nextRequestId() });
+    post({ type: 'catalogOverlayRevert', requestId: nextRequestId(), acceptCurrent: hotUpdated });
   };
 
   const stateText = !status
@@ -418,7 +419,8 @@ export function CatalogOverlayTab({ onManageGames }: { onManageGames: () => void
       {rows.map((row, index) => {
         const hero = heroesForSelect.find((item) => item.heroId === row.heroId);
         const skins = hero?.skins ?? [];
-        const firstForHero = rows.findIndex((item) => item.heroId === row.heroId) === index;
+        // 与后端一致：跳过「来源=基础皮肤」的行不占用该角色的固定地址，由第一条来源不是基础皮肤的行占用。
+        const firstForHero = rows.findIndex((item) => item.heroId === row.heroId && item.source !== 0) === index;
         const extrasDisabled = row.source === 0 || !firstForHero;
         const note =
           row.source === 0

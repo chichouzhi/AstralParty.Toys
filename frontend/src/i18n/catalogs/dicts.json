@@ -972,6 +972,7 @@
     "catalogOverlay.noRepair": "无需重放",
     "catalogOverlay.revertedNotice": "已还原为官方 catalog",
     "catalogOverlay.confirmRevert": "把 catalog 还原到安装前状态？",
+    "catalogOverlay.confirmRevertHotUpdated": "catalog 已被游戏热更改动：确定放弃当前覆盖、以现有 catalog 作为官方版本吗？（不会写回旧备份）",
     "catalogOverlay.previewLoading": "加载中…",
     "catalogOverlay.previewUnavailable": "预览不可用"
   },
@@ -1948,6 +1949,7 @@
     "catalogOverlay.noRepair": "無需重放",
     "catalogOverlay.revertedNotice": "已還原為官方 catalog",
     "catalogOverlay.confirmRevert": "將 catalog 還原至安裝前狀態？",
+    "catalogOverlay.confirmRevertHotUpdated": "catalog 已被遊戲熱更改動：確定放棄目前覆蓋、以現有 catalog 作為官方版本嗎？（不會寫回舊備份）",
     "catalogOverlay.previewLoading": "載入中…",
     "catalogOverlay.previewUnavailable": "預覽不可用"
   },
@@ -2924,6 +2926,7 @@
     "catalogOverlay.noRepair": "No reapply needed",
     "catalogOverlay.revertedNotice": "Reverted to the official catalog",
     "catalogOverlay.confirmRevert": "Revert the catalog to the pre-install state?",
+    "catalogOverlay.confirmRevertHotUpdated": "The catalog was changed by a game hot update. Discard the current overlay and treat the existing catalog as the official one? (The old backup will not be written back.)",
     "catalogOverlay.previewLoading": "Loading…",
     "catalogOverlay.previewUnavailable": "Preview unavailable"
   },
@@ -3900,6 +3903,7 @@
     "catalogOverlay.noRepair": "再適用は不要です",
     "catalogOverlay.revertedNotice": "公式 catalog に戻しました",
     "catalogOverlay.confirmRevert": "catalog をインストール前の状態に戻しますか？",
+    "catalogOverlay.confirmRevertHotUpdated": "catalog がゲームのホットアップデートで変更されました。現在の上書きを破棄し、既存の catalog を公式版として扱いますか？（古いバックアップは書き戻されません）",
     "catalogOverlay.previewLoading": "読み込み中…",
     "catalogOverlay.previewUnavailable": "プレビューできません"
   }

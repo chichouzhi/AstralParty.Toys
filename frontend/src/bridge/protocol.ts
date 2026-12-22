@@ -740,7 +740,8 @@ export type ClientMessage =
   | { type: 'skinsAnimationCancel' }
   | { type: 'skinsRemoveCardAnimation'; [key: string]: unknown }
   | { type: 'characterSkinsGet'; [key: string]: unknown }
-  | { type: 'catalogOverlayStatus' | 'catalogOverlayCatalog' | 'catalogOverlayRepair' | 'catalogOverlayRevert'; requestId?: string }
+  | { type: 'catalogOverlayStatus' | 'catalogOverlayCatalog' | 'catalogOverlayRepair'; requestId?: string }
+  | { type: 'catalogOverlayRevert'; requestId?: string; acceptCurrent?: boolean }
   | { type: 'catalogOverlayPlan' | 'catalogOverlayApply'; rows: unknown[]; requestId?: string; token?: string }
   | { type: 'catalogOverlayThumbs'; addresses: string[]; requestId?: string }
   | { type: 'characterSkinsActive'; [key: string]: unknown }

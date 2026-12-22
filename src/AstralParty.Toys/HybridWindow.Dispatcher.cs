@@ -59,7 +59,7 @@ public partial class HybridWindow
             if (HandleModProfileMessage(type, root)) return;
             if (await HandleWorkshopMessageAsync(type, root)) return;
             if (HandleCharacterMessage(type, root)) return;
-            if (HandleCatalogOverlayMessage(type, root)) return;
+            if (await HandleCatalogOverlayMessageAsync(type, root)) return;
             if (await HandleCardSkinMessageAsync(type, root, e)) return;
             if (await HandleResourceModMessageAsync(type, root)) return;
             switch (type)

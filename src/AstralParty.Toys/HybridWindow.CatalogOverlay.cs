@@ -6,12 +6,13 @@ namespace AstralParty.Toys;
 /// <summary>
 /// 「全量覆盖（catalog）」页的消息入口：状态 / 角色皮肤清单 / 计划 / 缩略图 / 安装 / 重放 / 还原。
 /// 响应都会带上请求里的 <c>requestId</c>，前端据此丢弃迟到的旧响应。
+/// catalog 解析、bundle 读写与缩略图都在后台线程执行，避免阻塞界面线程。
 /// </summary>
 public partial class HybridWindow
 {
     private readonly CatalogOverlayService _catalogOverlay = new();
 
-    private bool HandleCatalogOverlayMessage(string? type, JsonElement root)
+    private async ValueTask<bool> HandleCatalogOverlayMessageAsync(string? type, JsonElement root)
     {
         switch (type)
         {
@@ -22,79 +23,90 @@ public partial class HybridWindow
             case "catalogOverlayApply":
             case "catalogOverlayRepair":
             case "catalogOverlayRevert":
-                HandleCatalogOverlay(type, root);
+                await HandleCatalogOverlayAsync(type, root);
                 return true;
             default:
                 return false;
         }
     }
 
-    private void HandleCatalogOverlay(string type, JsonElement root)
+    private async Task HandleCatalogOverlayAsync(string type, JsonElement root)
     {
         string? requestId = root.TryGetProperty("requestId", out var requestElement)
             && requestElement.ValueKind == JsonValueKind.String
             ? requestElement.GetString() : null;
         try
         {
-            string game = RequireModGameDirectory();
+            // 状态查询在未选游戏目录时也要返回结果（由 GetStatus 给出友好提示），其余操作直接报错。
+            string game = type == "catalogOverlayStatus"
+                ? _modManager.GetStatus().GameDirectory ?? ""
+                : RequireModGameDirectory();
             switch (type)
             {
                 case "catalogOverlayStatus":
-                    Post(new
-                    {
-                        type = "catalogOverlayStatus", requestId, payload = _catalogOverlay.GetStatus(game)
-                    });
+                {
+                    var status = await Task.Run(() => _catalogOverlay.GetStatus(game));
+                    Post(new { type = "catalogOverlayStatus", requestId, payload = status });
                     break;
+                }
                 case "catalogOverlayCatalog":
-                    Post(new
-                    {
-                        type = "catalogOverlayCatalog", requestId, payload = _catalogOverlay.GetCatalog(game)
-                    });
+                {
+                    var catalog = await Task.Run(() => _catalogOverlay.GetCatalog(game));
+                    Post(new { type = "catalogOverlayCatalog", requestId, payload = catalog });
                     break;
+                }
                 case "catalogOverlayPlan":
-                    Post(new
-                    {
-                        type = "catalogOverlayPlan",
-                        requestId,
-                        payload = _catalogOverlay.GetPlan(game, ReadCatalogOverlayRows(root))
-                    });
+                {
+                    var plan = await Task.Run(() => _catalogOverlay.GetPlan(game, ReadCatalogOverlayRows(root)));
+                    Post(new { type = "catalogOverlayPlan", requestId, payload = plan });
                     break;
+                }
                 case "catalogOverlayThumbs":
                 {
                     var addresses = new List<string>();
                     if (root.TryGetProperty("addresses", out var array) && array.ValueKind == JsonValueKind.Array)
                         addresses.AddRange(array.EnumerateArray().Select(item => item.GetString() ?? ""));
-                    Post(new
-                    {
-                        type = "catalogOverlayThumbs",
-                        requestId,
-                        payload = _catalogOverlay.GetThumbnails(game, addresses.ToArray())
-                    });
+                    var thumbs = await Task.Run(() => _catalogOverlay.GetThumbnails(game, addresses.ToArray()));
+                    Post(new { type = "catalogOverlayThumbs", requestId, payload = thumbs });
                     break;
                 }
                 case "catalogOverlayApply":
                 {
                     string token = root.TryGetProperty("token", out var tokenElement)
                         ? tokenElement.GetString() ?? "" : "";
-                    var result = _catalogOverlay.Apply(game, ReadCatalogOverlayRows(root), token);
+                    var (result, status) = await Task.Run(() =>
+                    {
+                        var applied = _catalogOverlay.Apply(game, ReadCatalogOverlayRows(root), token);
+                        return (applied, _catalogOverlay.GetStatus(game));
+                    });
                     Post(new { type = "catalogOverlayApplied", requestId, payload = result });
-                    Post(new { type = "catalogOverlayStatus", payload = _catalogOverlay.GetStatus(game) });
+                    Post(new { type = "catalogOverlayStatus", payload = status });
                     break;
                 }
                 case "catalogOverlayRepair":
-                    Post(new
+                {
+                    var (result, status) = await Task.Run(() =>
                     {
-                        type = "catalogOverlayRepaired", requestId, payload = _catalogOverlay.Repair(game)
+                        var repaired = _catalogOverlay.Repair(game);
+                        return (repaired, _catalogOverlay.GetStatus(game));
                     });
-                    Post(new { type = "catalogOverlayStatus", payload = _catalogOverlay.GetStatus(game) });
+                    Post(new { type = "catalogOverlayRepaired", requestId, payload = result });
+                    Post(new { type = "catalogOverlayStatus", payload = status });
                     break;
+                }
                 case "catalogOverlayRevert":
-                    Post(new
+                {
+                    bool acceptCurrent = root.TryGetProperty("acceptCurrent", out var acceptElement)
+                        && acceptElement.ValueKind == JsonValueKind.True;
+                    var (result, status) = await Task.Run(() =>
                     {
-                        type = "catalogOverlayReverted", requestId, payload = _catalogOverlay.Revert(game)
+                        var reverted = _catalogOverlay.Revert(game, acceptCurrent);
+                        return (reverted, _catalogOverlay.GetStatus(game));
                     });
-                    Post(new { type = "catalogOverlayStatus", payload = _catalogOverlay.GetStatus(game) });
+                    Post(new { type = "catalogOverlayReverted", requestId, payload = result });
+                    Post(new { type = "catalogOverlayStatus", payload = status });
                     break;
+                }
             }
         }
         catch (Exception ex)

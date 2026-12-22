@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { dispatchHostMessage } from '@/bridge/host';
 import { useSkinsStore } from '@/features/skins/skinsStore';
@@ -137,5 +137,27 @@ describe('CatalogOverlayTab', () => {
     const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
     const walkBox = checkboxes[checkboxes.length - 1]!;
     expect(walkBox.checked).toBe(false);
+  });
+
+  it('confirms and sends acceptCurrent when reverting a hot-updated catalog', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      openOverlay(posted);
+      act(() => {
+        dispatchHostMessage({
+          type: 'catalogOverlayStatus',
+          payload: { ...STATUS, state: 'needs_reapply', needsReapply: true },
+        });
+        dispatchHostMessage({ type: 'catalogOverlayCatalog', payload: CATALOG });
+      });
+      fireEvent.click(screen.getByRole('button', { name: '还原' }));
+      expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('热更'));
+      const revertMessage = posted
+        .filter((message) => (message as { type: string }).type === 'catalogOverlayRevert')
+        .pop() as { acceptCurrent?: boolean } | undefined;
+      expect(revertMessage?.acceptCurrent).toBe(true);
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 });
